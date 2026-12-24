@@ -11,7 +11,7 @@ internal const val WIRE_RESISTANCE = 1e-6
 internal const val SWITCH_RESISTANCE = 1e-6
 
 /**
- * Элемент топологии схемы, построенный из [Circuit].
+ * Элемент топологии схемы.
  *
  * Все узлы — это пины «активных» компонентов (имеющих хотя бы один провод
  * либо являющихся землёй). Провода не объединяются с пинами в один узел:
@@ -19,13 +19,13 @@ internal const val SWITCH_RESISTANCE = 1e-6
  * по проводам считается реальный ток для подсветки в UI.
  */
 internal sealed class Element {
-    abstract val nodeA: Int
-    abstract val nodeB: Int
-
-    /** Сопротивление элемента, если он резистивный (Ом), иначе null. */
+    /** Резистивные элементы: узлы и сопротивление. */
     open val resistance: Double? get() = null
+    open val nodeA: Int get() = -1
+    open val nodeB: Int get() = -1
 
     data class Resistor(override val nodeA: Int, override val nodeB: Int, override val resistance: Double) : Element()
+
     data class Wire(override val nodeA: Int, override val nodeB: Int) : Element() {
         override val resistance: Double get() = WIRE_RESISTANCE
     }
@@ -34,10 +34,19 @@ internal sealed class Element {
         override val resistance: Double get() = SWITCH_RESISTANCE
     }
 
-    /** Источник напряжения: A = «−» (pin0), B = «+» (pin1), [voltage] В. */
-    data class VoltageSource(override val nodeA: Int, override val nodeB: Int, val voltage: Double) : Element()
+    /**
+     * Источник напряжения: A = «−» (pin0), B = «+» (pin1).
+     * [dc] — постоянная составляющая, [acAmplitude]/[acFrequency] — синусоида.
+     */
+    data class VoltageSource(
+        override val nodeA: Int,
+        override val nodeB: Int,
+        val dc: Double,
+        val acAmplitude: Double = 0.0,
+        val acFrequency: Double = 0.0,
+    ) : Element()
 
-    /** Источник тока: ток [current] А течёт из A (pin0) в B (pin1) внутри источника. */
+    /** Источник тока: ток [current] А течёт из A (pin0) в B (pin1) внутри. */
     data class CurrentSource(override val nodeA: Int, override val nodeB: Int, val current: Double) : Element()
 
     /** Конденсатор: в DC — разомкнут, в транзиенте — companion-модель. */
@@ -60,7 +69,57 @@ internal sealed class Element {
 
     /** Амперметр: идеальный шунт, ток A → B. */
     data class Ammeter(override val nodeA: Int, override val nodeB: Int, val componentId: Int) : Element()
+
+    /**
+     * Операционный усилитель (идеальная модель с конечным усилением):
+     * 0 — неинвертирующий вход (+), 1 — инвертирующий (−), 2 — выход.
+     * Входы ток не потребляют; выход — ветвь MNA.
+     */
+    data class OpAmp(
+        val nodeInP: Int,
+        val nodeInN: Int,
+        val nodeOut: Int,
+        val gain: Double,
+    ) : Element()
+
+    /**
+     * Биполярный транзистор (PWL-модель Эберса—Молла):
+     * переходы BE/BC как диоды + токовый источник β·iB.
+     * [npn]: true — NPN (ток C→E), false — PNP.
+     */
+    data class Bipolar(
+        val nodeBase: Int,
+        val nodeCollector: Int,
+        val nodeEmitter: Int,
+        val beta: Double,
+        val npn: Boolean,
+        val componentId: Int,
+    ) : Element()
+
+    /**
+     * N-канальный MOSFET (PWL-модель): отсечение / триод / насыщение.
+     * Управление — напряжением VGS (ток затвора нулевой).
+     */
+    data class Mosfet(
+        val nodeGate: Int,
+        val nodeDrain: Int,
+        val nodeSource: Int,
+        val threshold: Double,
+        val kFactor: Double,
+        val componentId: Int,
+    ) : Element()
 }
+
+/** Роль ветви MNA: безусловная либо условная (состояние нелинейности). */
+internal enum class BranchRole {
+    ALWAYS,
+    DIODE,
+    TRANSISTOR_BE,
+    TRANSISTOR_BC,
+}
+
+/** Ссылка на ветвь с неизвестным током. */
+internal data class BranchRef(val elementIndex: Int, val role: BranchRole)
 
 /** Результат построения топологии: успех либо понятная ошибка. */
 internal sealed class NetlistBuildResult {
@@ -69,14 +128,14 @@ internal sealed class NetlistBuildResult {
 }
 
 /** Топология схемы, построенная и провалидированная перед решением. */
-internal class Netlist private constructor(
+internal class Netlist(
     /** Узел эталона (земля). */
     val groundNode: Int,
     /** Число узлов (включая землю). */
     val nodeCount: Int,
     val elements: List<Element>,
-    /** Индексы ветвей с неизвестным током (источники напряжения, амперметр, катушка, диод). */
-    val branchElementIndexes: List<Int>,
+    /** Ветви с неизвестным током. */
+    val branches: List<BranchRef>,
     /** (id компонента, индекс пина) → узел. */
     val pinNode: Map<Pair<Int, Int>, Int>,
     /** id провода → элемент. */
@@ -87,9 +146,12 @@ internal class Netlist private constructor(
     val activeComponents: List<Component>,
 ) {
     companion object {
+        /** Максимальный ток, допустимый без ошибки «короткое замыкание», А. */
+        const val SHORT_CIRCUIT_CURRENT = 1e5
+
         /**
-         * Строит топологию. Возвращает ошибку, если схема пуста, в ней нет
-         * земли, есть висячие узлы или номиналы некорректны.
+         * Строит топологию. Возвращает понятную ошибку, если схема пуста,
+         * в ней нет земли, есть висячие узлы или номиналы некорректны.
          */
         fun build(circuit: Circuit): NetlistBuildResult {
             if (circuit.components.isEmpty()) {
@@ -100,11 +162,22 @@ internal class Netlist private constructor(
                 return NetlistBuildResult.Failure(CircuitError.NoGround)
             }
 
-            // Номиналы должны быть положительными числами.
+            // Номиналы и параметры должны быть положительными числами.
             for (c in circuit.components) {
                 if (c.type.hasValue) {
-                    val ok = c.value.isFinite() && c.value > 0.0
-                    if (!ok) return NetlistBuildResult.Failure(CircuitError.InvalidValue(c.label))
+                    if (!c.value.isFinite() || c.value <= 0.0) {
+                        return NetlistBuildResult.Failure(CircuitError.InvalidValue(c.label))
+                    }
+                }
+                if (c.type.usesFrequency) {
+                    if (!c.frequency.isFinite() || c.frequency <= 0.0) {
+                        return NetlistBuildResult.Failure(CircuitError.InvalidValue(c.label))
+                    }
+                }
+                if (c.type.usesPosition) {
+                    if (!c.position.isFinite() || c.position < 0.0 || c.position > 1.0) {
+                        return NetlistBuildResult.Failure(CircuitError.InvalidValue(c.label))
+                    }
                 }
             }
 
@@ -123,8 +196,7 @@ internal class Netlist private constructor(
             val pinNode = HashMap<Pair<Int, Int>, Int>()
             var nextNode = 0
             for (c in active) {
-                val pinCount = if (c.type == ComponentType.GROUND) 1 else 2
-                for (p in 0 until pinCount) {
+                for (p in 0 until c.type.pinCount) {
                     pinNode[c.id to p] = nextNode++
                 }
             }
@@ -133,7 +205,11 @@ internal class Netlist private constructor(
             val elements = ArrayList<Element>()
             val wireElements = HashMap<Int, Element>()
             val meterElements = HashMap<Int, Element>()
-            val branchElementIndexes = ArrayList<Int>()
+            val branches = ArrayList<BranchRef>()
+
+            fun addBranch(elementIndex: Int, role: BranchRole) {
+                branches.add(BranchRef(elementIndex, role))
+            }
 
             // Провода.
             for (w in circuit.wires) {
@@ -149,40 +225,104 @@ internal class Netlist private constructor(
             // Компоненты.
             for (c in active) {
                 if (c.type == ComponentType.GROUND) continue
-                val a = pinNode.getValue(c.id to 0)
-                val b = pinNode.getValue(c.id to 1)
+                val pins = (0 until c.type.pinCount).map { pinNode.getValue(c.id to it) }
+                val a = pins[0]
+                val b = pins.getOrElse(1) { -1 }
                 when (c.type) {
                     ComponentType.RESISTOR -> elements.add(Element.Resistor(a, b, c.value))
+                    ComponentType.POTENTIOMETER -> {
+                        // Два последовательных резистора: A—W и W—B.
+                        val w = pins[2]
+                        val rAw = c.value * c.position
+                        val rWb = c.value * (1.0 - c.position)
+                        // Нулевое сопротивление сегмента — заменяем на микроом,
+                        // чтобы матрица не вырождалась.
+                        elements.add(Element.Resistor(a, w, maxOf(rAw, WIRE_RESISTANCE)))
+                        elements.add(Element.Resistor(w, b, maxOf(rWb, WIRE_RESISTANCE)))
+                    }
                     ComponentType.DC_VOLTAGE_SOURCE -> {
-                        branchElementIndexes.add(elements.size)
-                        elements.add(Element.VoltageSource(a, b, c.value))
+                        addBranch(elements.size, BranchRole.ALWAYS)
+                        elements.add(Element.VoltageSource(a, b, dc = c.value))
+                    }
+                    ComponentType.SINUSOIDAL_SOURCE -> {
+                        addBranch(elements.size, BranchRole.ALWAYS)
+                        elements.add(
+                            Element.VoltageSource(
+                                nodeA = a, nodeB = b,
+                                dc = 0.0,
+                                acAmplitude = c.value,
+                                acFrequency = c.frequency,
+                            )
+                        )
                     }
                     ComponentType.DC_CURRENT_SOURCE -> elements.add(Element.CurrentSource(a, b, c.value))
                     ComponentType.CAPACITOR -> elements.add(Element.Capacitor(a, b, c.value))
                     ComponentType.INDUCTOR -> {
-                        branchElementIndexes.add(elements.size)
+                        addBranch(elements.size, BranchRole.ALWAYS)
                         elements.add(Element.Inductor(a, b, c.value))
                     }
                     ComponentType.SWITCH -> if (c.closed) elements.add(Element.SwitchClosed(a, b))
                     ComponentType.DIODE -> {
-                        branchElementIndexes.add(elements.size)
+                        addBranch(elements.size, BranchRole.DIODE)
                         elements.add(
                             Element.Diode(
                                 nodeA = a, nodeB = b,
-                                forwardVoltage = DIODE_FORWARD_VOLTAGE,
-                                onResistance = DIODE_ON_RESISTANCE,
+                                forwardVoltage = DiodeModel.DIODE_FORWARD_VOLTAGE,
+                                onResistance = DiodeModel.DIODE_ON_RESISTANCE,
                                 componentId = c.id,
                             )
                         )
                     }
                     ComponentType.LED -> {
-                        branchElementIndexes.add(elements.size)
+                        addBranch(elements.size, BranchRole.DIODE)
                         elements.add(
                             Element.Diode(
                                 nodeA = a, nodeB = b,
-                                forwardVoltage = LED_FORWARD_VOLTAGE,
-                                onResistance = DIODE_ON_RESISTANCE,
+                                forwardVoltage = DiodeModel.LED_FORWARD_VOLTAGE,
+                                onResistance = DiodeModel.DIODE_ON_RESISTANCE,
                                 componentId = c.id,
+                            )
+                        )
+                    }
+                    ComponentType.TRANSISTOR_NPN, ComponentType.TRANSISTOR_PNP -> {
+                        val base = pins[0]
+                        val collector = pins[1]
+                        val emitter = pins[2]
+                        addBranch(elements.size, BranchRole.TRANSISTOR_BE)
+                        addBranch(elements.size, BranchRole.TRANSISTOR_BC)
+                        elements.add(
+                            Element.Bipolar(
+                                nodeBase = base,
+                                nodeCollector = collector,
+                                nodeEmitter = emitter,
+                                beta = c.value,
+                                npn = c.type == ComponentType.TRANSISTOR_NPN,
+                                componentId = c.id,
+                            )
+                        )
+                    }
+                    ComponentType.MOSFET_N -> {
+                        elements.add(
+                            Element.Mosfet(
+                                nodeGate = pins[0],
+                                nodeDrain = pins[1],
+                                nodeSource = pins[2],
+                                threshold = c.value,
+                                // Коэффициент передачи канала, A/В²
+                                // (типичное значение для маломощного MOSFET).
+                                kFactor = MOSFET_K_FACTOR,
+                                componentId = c.id,
+                            )
+                        )
+                    }
+                    ComponentType.OPAMP -> {
+                        addBranch(elements.size, BranchRole.ALWAYS)
+                        elements.add(
+                            Element.OpAmp(
+                                nodeInP = pins[0],
+                                nodeInN = pins[1],
+                                nodeOut = pins[2],
+                                gain = OPAMP_GAIN,
                             )
                         )
                     }
@@ -192,7 +332,7 @@ internal class Netlist private constructor(
                         meterElements[c.id] = el
                     }
                     ComponentType.AMMETER -> {
-                        branchElementIndexes.add(elements.size)
+                        addBranch(elements.size, BranchRole.ALWAYS)
                         val el = Element.Ammeter(a, b, c.id)
                         elements.add(el)
                         meterElements[c.id] = el
@@ -201,47 +341,61 @@ internal class Netlist private constructor(
                 }
             }
 
-            // Проверка связности: каждый узел должен достигаться от земли
-            // по проводимым путям, а компонент земли обязан содержать контур
-            // (иначе замкнутого цепи тока нет — это «разомкнутая цепь»).
-            val connectivityError = checkConnectivity(elements, pinNode, groundNode, active)
+            // Проверка связности: каждый узел активных компонентов должен
+            // достигаться от земли, а её компонент обязан содержать контур.
+            val connectivityError = checkConnectivity(elements, pinNode, groundNode)
                 ?: checkClosedLoop(elements, groundNode)
             if (connectivityError != null) return NetlistBuildResult.Failure(connectivityError)
 
-            val activeComponents = active
             return NetlistBuildResult.Success(
                 Netlist(
                     groundNode = groundNode,
                     nodeCount = pinNode.values.maxOrNull()?.plus(1) ?: 0,
                     elements = elements,
-                    branchElementIndexes = branchElementIndexes,
+                    branches = branches,
                     pinNode = pinNode,
                     wireElements = wireElements,
                     meterElements = meterElements,
-                    activeComponents = activeComponents,
+                    activeComponents = active,
                 )
             )
+        }
+
+        /**
+         * Проводимые рёбра графа для проверок связности.
+         * Вольтметр рёбер не даёт; выход ОУ связан с землёй через
+         * «внутреннее питание» (ток выходит из ОУ в нагрузку и возвращается
+         * по земле) — иначе корректная схема без нагрузки выглядела бы
+         * разомкнутой.
+         */
+        private fun conductiveEdges(elements: List<Element>, groundNode: Int): List<Pair<Int, Int>> {
+            val edges = ArrayList<Pair<Int, Int>>()
+            for (e in elements) {
+                when (e) {
+                    is Element.Voltmeter -> Unit
+                    is Element.OpAmp -> edges.add(e.nodeOut to groundNode)
+                    is Element.Bipolar -> {
+                        edges.add(e.nodeBase to e.nodeEmitter)
+                        edges.add(e.nodeCollector to e.nodeEmitter)
+                    }
+                    is Element.Mosfet -> edges.add(e.nodeDrain to e.nodeSource)
+                    else -> if (e.nodeA >= 0 && e.nodeB >= 0) edges.add(e.nodeA to e.nodeB)
+                }
+            }
+            return edges
         }
 
         private fun checkConnectivity(
             elements: List<Element>,
             pinNode: Map<Pair<Int, Int>, Int>,
             groundNode: Int,
-            active: List<Component>,
         ): CircuitError? {
             val n = pinNode.values.maxOrNull()?.plus(1) ?: return CircuitError.OpenCircuit
             val adj = Array(n) { ArrayList<Int>() }
-            // Резистивные и источниковные связи образуют «проводимый» граф.
-            for (e in elements) {
-                when (e) {
-                    is Element.Voltmeter -> Unit // идеальный вольтметр связи не создаёт
-                    else -> {
-                        adj[e.nodeA].add(e.nodeB)
-                        adj[e.nodeB].add(e.nodeA)
-                    }
-                }
+            for ((from, to) in conductiveEdges(elements, groundNode)) {
+                adj[from].add(to)
+                adj[to].add(from)
             }
-            // Земля — единственный «настоящий» источник отсчёта.
             val seen = BooleanArray(n)
             val queue = ArrayDeque<Int>()
             queue.add(groundNode)
@@ -255,32 +409,28 @@ internal class Netlist private constructor(
                     }
                 }
             }
-            // Все узлы активных компонентов должны быть достижимы.
             for (idx in 0 until n) {
                 if (!seen[idx]) return CircuitError.OpenCircuit
             }
-            // Земля обязана лежать на каком-нибудь контуре: иначе источники
-            // не могут гонять ток — классическая разомкнутая цепь.
             return null
         }
 
         /** Проверяет, что подграф земли содержит хотя бы один цикл. */
         private fun checkClosedLoop(elements: List<Element>, groundNode: Int): CircuitError? {
-            val n = (elements.maxOfOrNull { maxOf(it.nodeA, it.nodeB) } ?: -1) + 1
-            if (n == 0) return CircuitError.OpenCircuit
-            val adj = Array(n) { ArrayList<Int>() }
-            var edgeCount = 0
+            val edges = conductiveEdges(elements, groundNode)
+            val maxNode = (edges.maxOfOrNull { maxOf(it.first, it.second) } ?: -1)
+                .coerceAtLeast(groundNode)
+            if (maxNode < 0) return CircuitError.OpenCircuit
             val nodeSet = HashSet<Int>()
-            for (e in elements) {
-                if (e is Element.Voltmeter) continue
-                adj[e.nodeA].add(e.nodeB)
-                adj[e.nodeB].add(e.nodeA)
-                edgeCount++
-                nodeSet.add(e.nodeA)
-                nodeSet.add(e.nodeB)
+            val adj = Array(maxNode + 1) { ArrayList<Int>() }
+            for ((from, to) in edges) {
+                adj[from].add(to)
+                adj[to].add(from)
+                nodeSet.add(from)
+                nodeSet.add(to)
             }
             if (groundNode !in nodeSet) return CircuitError.OpenCircuit
-            val seen = BooleanArray(n)
+            val seen = BooleanArray(adj.size)
             val queue = ArrayDeque<Int>()
             queue.add(groundNode)
             seen[groundNode] = true
@@ -295,13 +445,11 @@ internal class Netlist private constructor(
                     }
                 }
             }
-            // Считаем рёбра, попавшие в компонент земли.
             var edgesInComponent = 0
-            for (e in elements) {
-                if (e is Element.Voltmeter) continue
-                if (seen[e.nodeA] && seen[e.nodeB]) edgesInComponent++
+            for ((from, to) in edges) {
+                if (seen[from] && seen[to]) edgesInComponent++
             }
-            // Для дерева (без циклов) вершины = рёбра + 1 в компоненте.
+            // В дереве (без циклов) рёбра строго меньше числа вершин.
             if (edgesInComponent < reached) return CircuitError.OpenCircuit
             return null
         }
@@ -318,9 +466,33 @@ object DiodeModel {
     const val LED_ON_CURRENT = 1e-4
 }
 
-private const val LED_FORWARD_VOLTAGE = DiodeModel.LED_FORWARD_VOLTAGE
-private const val DIODE_FORWARD_VOLTAGE = DiodeModel.DIODE_FORWARD_VOLTAGE
-private const val DIODE_ON_RESISTANCE = DiodeModel.DIODE_ON_RESISTANCE
+/** Модель биполярного транзистора. */
+object TransistorModel {
+    /** Падение на открытом переходе BE, В. */
+    const val VBE = 0.7
 
-/** Максимальный ток, допустимый без ошибки «короткое замыкание», А. */
-internal const val SHORT_CIRCUIT_CURRENT = 1e5
+    /** Падение на открытом переходе BC, В (насыщение: VCE ≈ 0.2 В). */
+    const val VBC = 0.5
+
+    /**
+     * Порог закрытия перехода с гистерезисом, В: переход держится открытым,
+     * пока прямое смещение выше этого значения. Защита от «мигания» в насыщении,
+     * где падение на 1 Ом переводит VBE чуть ниже порога открытия.
+     */
+    const val VBE_OFF = 0.4
+    const val VBC_OFF = 0.3
+
+    /** Динамическое сопротивление открытого перехода, Ом. */
+    const val JUNCTION_RON = 1.0
+}
+
+/** Модель MOSFET: порог задаётся номиналом, коэффициент — константа. */
+object MosfetModel {
+    /** Коэффициент передачи канала K, А/В². */
+    const val K_FACTOR = 0.02
+}
+
+/** Усилительное усиление идеального ОУ (конечное, чтобы матрица была корректной). */
+const val OPAMP_GAIN = 1e6
+
+private const val MOSFET_K_FACTOR = MosfetModel.K_FACTOR

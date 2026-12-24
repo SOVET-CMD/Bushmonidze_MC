@@ -47,6 +47,7 @@ fun CircuitCanvas(
     circuit: Circuit,
     selectedComponentId: Int?,
     wireToolActive: Boolean,
+    probeMode: Boolean,
     pendingWirePin: Pair<Int, Int>?,
     simulation: SimulationResult?,
     callbacks: CanvasCallbacks,
@@ -60,6 +61,7 @@ fun CircuitCanvas(
     // Свежие значения внутри долгоживущего pointerInput-жеста.
     val currentCircuit by rememberUpdatedState(circuit)
     val currentWireTool by rememberUpdatedState(wireToolActive)
+    val currentProbe by rememberUpdatedState(probeMode)
     val currentCallbacks by rememberUpdatedState(callbacks)
     val currentSelected by rememberUpdatedState(selectedComponentId)
     val currentPending by rememberUpdatedState(pendingWirePin)
@@ -74,8 +76,8 @@ fun CircuitCanvas(
 
                     fun componentAt(world: Offset): Component? {
                         val halfW = ComponentShapes.PIN_DISTANCE + 24f
-                        val halfH = 54f
                         return currentCircuit.components.asReversed().firstOrNull { c ->
+                            val halfH = if (c.type.pinCount >= 3) 76f else 54f
                             val center = ComponentShapes.center(c)
                             abs(world.x - center.x) <= halfW && abs(world.y - center.y) <= halfH
                         }
@@ -85,8 +87,7 @@ fun CircuitCanvas(
                         var best: Pair<Int, Int>? = null
                         var bestDistance = ComponentShapes.PIN_HIT_RADIUS
                         for (c in currentCircuit.components) {
-                            val pinCount = if (c.type == ComponentType.GROUND) 1 else 2
-                            for (p in 0 until pinCount) {
+                            for (p in 0 until c.type.pinCount) {
                                 val pin = ComponentShapes.pinPosition(c, p)
                                 val distance = (pin - world).getDistance()
                                 if (distance <= bestDistance) {
@@ -105,7 +106,7 @@ fun CircuitCanvas(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startWorld = screenToWorld(down.position)
 
-                        val hitPin = if (currentWireTool) pinAt(startWorld) else null
+                        val hitPin = if (currentWireTool || currentProbe) pinAt(startWorld) else null
                         val hitComponent = if (hitPin == null) componentAt(startWorld) else null
                         var movedComponent = false
 
@@ -164,7 +165,7 @@ fun CircuitCanvas(
                             when {
                                 hitPin != null ->
                                     currentCallbacks.onPinTap(hitPin.first, hitPin.second)
-                                currentWireTool -> Unit
+                                currentWireTool || currentProbe -> Unit
                                 hitComponent != null ->
                                     currentCallbacks.onComponentTap(hitComponent.id)
                                 else -> currentCallbacks.onCanvasTap()
@@ -205,14 +206,13 @@ fun CircuitCanvas(
 
                 // Пины.
                 for (component in currentCircuit.components) {
-                    val pinCount = if (component.type == ComponentType.GROUND) 1 else 2
-                    for (p in 0 until pinCount) {
+                    for (p in 0 until component.type.pinCount) {
                         val position = ComponentShapes.pinPosition(component, p)
                         val isPending = currentPending == (component.id to p)
                         ComponentShapes.drawPin(
                             this,
                             position,
-                            highlighted = currentWireTool,
+                            highlighted = currentWireTool || currentProbe,
                             pending = isPending,
                         )
                     }

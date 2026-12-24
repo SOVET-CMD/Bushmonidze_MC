@@ -86,6 +86,8 @@ object CircuitJson {
         put("label", JsonPrimitive(c.label))
         put("value", JsonPrimitive(c.value))
         put("closed", JsonPrimitive(c.closed))
+        put("frequency", JsonPrimitive(c.frequency))
+        put("position", JsonPrimitive(c.position))
     }
 
     private fun componentFromJson(el: JsonElement): Component {
@@ -107,6 +109,8 @@ object CircuitJson {
             label = o["label"]?.jsonPrimitive?.contentOrNullSafe() ?: type.prefix,
             value = o["value"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             closed = o["closed"]?.jsonPrimitive?.booleanOrNullSafe() ?: true,
+            frequency = o["frequency"]?.jsonPrimitive?.doubleOrNull ?: 50.0,
+            position = o["position"]?.jsonPrimitive?.doubleOrNull ?: 0.5,
         )
     }
 

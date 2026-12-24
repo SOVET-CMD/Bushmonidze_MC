@@ -51,6 +51,12 @@ data class SimulationResult(
     val meterReadings: Map<Int, Double>,
     /** Текущее время транзиентного анализа, с (0.0 для DC). */
     val time: Double,
+    /** (id компонента, индекс пина) → индекс узла (для щупа/графика). */
+    val pinNodes: Map<Pair<Int, Int>, Int> = emptyMap(),
+    /** Времена сэмплов транзиентного анализа, с (null для DC). */
+    val times: DoubleArray? = null,
+    /** Напряжения узлов по времени: сэмпл → массив напряжений (null для DC). */
+    val nodeSeries: List<DoubleArray>? = null,
 )
 
 /** Полный результат запуска: значение или ошибка. */
