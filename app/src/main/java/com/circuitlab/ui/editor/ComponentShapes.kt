@@ -1,0 +1,445 @@
+package com.circuitlab.ui.editor
+
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.circuitlab.domain.engine.DiodeModel
+import com.circuitlab.domain.engine.SimulationResult
+import com.circuitlab.domain.model.Component
+import com.circuitlab.domain.model.ComponentType
+import com.circuitlab.ui.theme.ComponentStroke
+import com.circuitlab.ui.theme.LedOff
+import com.circuitlab.ui.theme.LedOn
+import com.circuitlab.ui.theme.MeterColor
+import com.circuitlab.ui.theme.SelectionColor
+import com.circuitlab.ui.theme.WireColor
+import com.circuitlab.ui.theme.WireGlow
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Геометрия и отрисовка компонентов схемы.
+ * Мировые координаты: 1 клетка сетки = [CELL] px; пины на расстоянии
+ * 1.5 клетки от центра вдоль оси компонента.
+ */
+object ComponentShapes {
+    const val CELL = 40f
+    const val PIN_DISTANCE = 1.5f * CELL
+    const val PIN_HIT_RADIUS = 0.45f * CELL
+
+    /** Мировая позиция пина с учётом поворота компонента. */
+    fun pinPosition(component: Component, pinIndex: Int): Offset {
+        val localX = if (pinIndex == 0) -PIN_DISTANCE else PIN_DISTANCE
+        val radians = Math.toRadians(component.rotation.toDouble())
+        val cos = cos(radians).toFloat()
+        val sin = sin(radians).toFloat()
+        val rotatedX = localX * cos
+        val rotatedY = localX * sin
+        return Offset(component.x * CELL + rotatedX, component.y * CELL + rotatedY)
+    }
+
+    /** Центр компонента в мировых координатах. */
+    fun center(component: Component): Offset = Offset(component.x * CELL, component.y * CELL)
+
+    /** Форматирование номинала для подписи на схеме (русские единицы). */
+    fun formatValue(type: ComponentType, value: Double): String {
+        if (!type.hasValue) return ""
+        val unit = when (type) {
+            ComponentType.RESISTOR -> "Ом"
+            ComponentType.CAPACITOR -> "Ф"
+            ComponentType.INDUCTOR -> "Гн"
+            ComponentType.DC_VOLTAGE_SOURCE -> "В"
+            ComponentType.DC_CURRENT_SOURCE -> "А"
+            else -> ""
+        }
+        val scaled: Pair<Double, String> = when {
+            value >= 1e6 -> (value / 1e6) to "М"
+            value >= 1e3 -> (value / 1e3) to "к"
+            value >= 1.0 -> value to ""
+            value >= 1e-3 -> (value * 1e3) to "м"
+            value * 1e6 >= 1.0 -> (value * 1e6) to "мк"
+            else -> (value * 1e9) to "н"
+        }
+        val number = trimNumber(scaled.first)
+        return "$number ${scaled.second}$unit".trim()
+    }
+
+    /** Номинал для текстового поля: обычный десятичный вид. */
+    fun formatEditable(value: Double): String {
+        val plain = java.math.BigDecimal(value).toPlainString()
+        return if (plain.contains('.')) {
+            plain.trimEnd('0').trimEnd('.').ifEmpty { "0" }
+        } else {
+            plain
+        }
+    }
+
+    private fun trimNumber(v: Double): String {
+        val rounded = Math.round(v * 1000.0) / 1000.0
+        val text = rounded.toString()
+        return if (text.endsWith(".0")) text.dropLast(2) else text
+    }
+
+    // ------------------------------------------------------------------
+    // Отрисовка
+    // ------------------------------------------------------------------
+
+    fun drawCircuitComponent(
+        scope: DrawScope,
+        component: Component,
+        selected: Boolean,
+        simulation: SimulationResult?,
+        textMeasurer: TextMeasurer,
+    ) {
+        val center = center(component)
+        scope.rotate(degrees = component.rotation.toFloat(), pivot = center) {
+            drawComponentShape(this, component, simulation, textMeasurer)
+        }
+        if (selected) {
+            drawSelection(scope, component)
+        }
+        drawLabel(scope, component, simulation, textMeasurer)
+    }
+
+    private fun drawComponentShape(
+        scope: DrawScope,
+        component: Component,
+        simulation: SimulationResult?,
+        textMeasurer: TextMeasurer,
+    ) {
+        val stroke = Stroke(width = 3f, cap = StrokeCap.Round)
+        // Внутри rotate координаты остаются мировыми — центр компонента
+        // задаётся абсолютным, а поворот применяется к контенту вокруг pivot.
+        val c = center(component)
+        val lit = simulation?.ledStates?.get(component.id) == true
+
+        when (component.type) {
+            ComponentType.RESISTOR -> {
+                scope.drawLead(c, -PIN_DISTANCE, -CELL)
+                scope.drawLead(c, CELL, PIN_DISTANCE)
+                val path = Path()
+                path.moveTo(c.x - CELL, c.y)
+                val segments = 6
+                val width = 2 * CELL / segments
+                var x = c.x - CELL
+                for (i in 0 until segments) {
+                    val dir = if (i % 2 == 0) -1 else 1
+                    path.lineTo(x + width / 2, c.y + dir * 12f)
+                    x += width / 2
+                    path.lineTo(x + width / 2, c.y - dir * 12f)
+                    x += width / 2
+                }
+                path.lineTo(c.x + CELL, c.y)
+                scope.drawPath(path, ComponentStroke, style = stroke)
+            }
+
+            ComponentType.DC_VOLTAGE_SOURCE -> {
+                scope.drawLead(c, -PIN_DISTANCE, -26f)
+                scope.drawLead(c, 26f, PIN_DISTANCE)
+                scope.drawCircleCentered(c, 26f, ComponentStroke, stroke)
+                // «+» у правого пина (pin1), «−» у левого.
+                scope.drawLineLocal(c, 8f, -8f, 8f, 8f, ComponentStroke, 2.5f)
+                scope.drawLineLocal(c, 0f, 0f, 16f, 0f, ComponentStroke, 2.5f)
+                scope.drawLineLocal(c, -16f, 0f, -8f, 0f, ComponentStroke, 2.5f)
+            }
+
+            ComponentType.DC_CURRENT_SOURCE -> {
+                scope.drawLead(c, -PIN_DISTANCE, -26f)
+                scope.drawLead(c, 26f, PIN_DISTANCE)
+                scope.drawCircleCentered(c, 26f, ComponentStroke, stroke)
+                // Стрелка направления тока: слева направо.
+                scope.drawLineLocal(c, -12f, 0f, 12f, 0f, ComponentStroke, 2.5f)
+                scope.drawLineLocal(c, 4f, -7f, 12f, 0f, ComponentStroke, 2.5f)
+                scope.drawLineLocal(c, 4f, 7f, 12f, 0f, ComponentStroke, 2.5f)
+            }
+
+            ComponentType.GROUND -> {
+                scope.drawLead(c, -PIN_DISTANCE, 0f)
+                scope.drawLineLocal(c, 0f, 0f, 0f, 14f, ComponentStroke, 3f)
+                scope.drawLineLocal(c, -16f, 14f, 16f, 14f, ComponentStroke, 3f)
+                scope.drawLineLocal(c, -10f, 22f, 10f, 22f, ComponentStroke, 3f)
+                scope.drawLineLocal(c, -5f, 30f, 5f, 30f, ComponentStroke, 3f)
+            }
+
+            ComponentType.CAPACITOR -> {
+                scope.drawLead(c, -PIN_DISTANCE, -14f)
+                scope.drawLead(c, 14f, PIN_DISTANCE)
+                scope.drawLineLocal(c, -14f, -22f, -14f, 22f, ComponentStroke, 3.5f)
+                scope.drawLineLocal(c, 14f, -22f, 14f, 22f, ComponentStroke, 3.5f)
+            }
+
+            ComponentType.INDUCTOR -> {
+                scope.drawLead(c, -PIN_DISTANCE, -CELL)
+                val path = Path()
+                path.moveTo(c.x - CELL, c.y)
+                var x = c.x - CELL
+                for (i in 0 until 4) {
+                    appendSemicircleUp(path, x, c.y, CELL / 4)
+                    x += CELL / 2
+                }
+                scope.drawPath(path, ComponentStroke, style = stroke)
+                scope.drawLead(c, CELL, PIN_DISTANCE)
+            }
+
+            ComponentType.DIODE, ComponentType.LED -> {
+                scope.drawLead(c, -PIN_DISTANCE, -14f)
+                scope.drawLead(c, 14f, PIN_DISTANCE)
+                val triangle = Path().apply {
+                    moveTo(c.x - 14f, c.y - 18f)
+                    lineTo(c.x - 14f, c.y + 18f)
+                    lineTo(c.x + 12f, c.y)
+                    close()
+                }
+                if (component.type == ComponentType.LED) {
+                    val glowColor = if (lit) LedOn else LedOff.copy(alpha = 0.35f)
+                    if (lit) {
+                        scope.drawCircle(
+                            color = LedOn.copy(alpha = 0.18f),
+                            radius = 34f,
+                            center = c,
+                        )
+                    }
+                    scope.drawPath(triangle, glowColor)
+                    scope.drawLineLocal(c, 12f, -20f, 12f, 20f, glowColor, 3.5f)
+                    if (lit) {
+                        // Стрелки излучения.
+                        scope.drawLineLocal(c, 16f, -26f, 26f, -34f, LedOn, 2.5f)
+                        scope.drawLineLocal(c, 22f, -20f, 32f, -28f, LedOn, 2.5f)
+                    }
+                } else {
+                    scope.drawPath(triangle, ComponentStroke)
+                    scope.drawLineLocal(c, 12f, -20f, 12f, 20f, ComponentStroke, 3.5f)
+                }
+            }
+
+            ComponentType.SWITCH -> {
+                val color = ComponentStroke
+                scope.drawCircle(color = color, radius = 4f, center = Offset(c.x - PIN_DISTANCE, c.y))
+                scope.drawCircle(color = color, radius = 4f, center = Offset(c.x + PIN_DISTANCE, c.y))
+                if (component.closed) {
+                    scope.drawLineLocal(c, -PIN_DISTANCE, 0f, PIN_DISTANCE, 0f, color, 3f)
+                } else {
+                    scope.drawLineLocal(c, -PIN_DISTANCE, 0f, PIN_DISTANCE - 10f, -30f, color, 3f)
+                }
+            }
+
+            ComponentType.VOLTMETER, ComponentType.AMMETER -> {
+                scope.drawLead(c, -PIN_DISTANCE, -30f)
+                scope.drawLead(c, 30f, PIN_DISTANCE)
+                scope.drawCircleCentered(c, 30f, MeterColor, stroke)
+                val symbol = if (component.type == ComponentType.VOLTMETER) "V" else "A"
+                val style = TextStyle(color = MeterColor, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                val measured = measure(textMeasurer, symbol, style)
+                scope.drawText(
+                    textMeasurer = textMeasurer,
+                    text = symbol,
+                    topLeft = Offset(c.x - measured.width / 2, c.y - measured.height / 2),
+                    style = style,
+                )
+            }
+        }
+    }
+
+    /** Подпись: обозначение сверху, номинал и показания приборов снизу. */
+    private fun drawLabel(
+        scope: DrawScope,
+        component: Component,
+        simulation: SimulationResult?,
+        textMeasurer: TextMeasurer,
+    ) {
+        val c = ComponentShapes.center(component)
+        val labelStyle = TextStyle(color = Color(0xFFB0B0B0), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        val label = component.label
+        val labelSize = measure(textMeasurer, label, labelStyle)
+        scope.drawText(
+            textMeasurer = textMeasurer,
+            text = label,
+            topLeft = Offset(c.x - labelSize.width / 2, c.y - PIN_DISTANCE - 34f),
+            style = labelStyle,
+        )
+
+        val valueStyle = TextStyle(color = Color(0xFF8F8F8F), fontSize = 10.sp)
+        val valueText = when {
+            component.type.hasValue -> formatValue(component.type, component.value)
+            component.type == ComponentType.SWITCH ->
+                if (component.closed) "замкнут" else "разомкнут"
+            else -> ""
+        }
+        if (valueText.isNotEmpty()) {
+            val size = measure(textMeasurer, valueText, valueStyle)
+            scope.drawText(
+                textMeasurer = textMeasurer,
+                text = valueText,
+                topLeft = Offset(c.x - size.width / 2, c.y + PIN_DISTANCE + 14f),
+                style = valueStyle,
+            )
+        }
+
+        // Показания измерительных приборов при активной симуляции.
+        if (simulation != null) {
+            val reading = simulation.meterReadings[component.id]
+            if (reading != null) {
+                val text = when (component.type) {
+                    ComponentType.VOLTMETER -> "U = ${formatMeasurement(reading, "В")}"
+                    ComponentType.AMMETER -> "I = ${formatMeasurement(reading, "А")}"
+                    else -> ""
+                }
+                if (text.isNotEmpty()) {
+                    val style = TextStyle(color = MeterColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val size = measure(textMeasurer, text, style)
+                    scope.drawText(
+                        textMeasurer = textMeasurer,
+                        text = text,
+                        topLeft = Offset(c.x - size.width / 2, c.y + PIN_DISTANCE + 34f),
+                        style = style,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Провод между пинами: линия + свечение при прохождении тока. */
+    fun drawWire(
+        scope: DrawScope,
+        from: Offset,
+        to: Offset,
+        current: Double?,
+    ) {
+        val glowing = current != null && abs(current) > 1e-6
+        val color = if (glowing) WireGlow else WireColor
+        val width = if (glowing) 4.5f else 3f
+        if (glowing) {
+            // Свечение: широкая полупрозрачная линия под основной.
+            scope.drawLine(
+                color = WireGlow.copy(alpha = 0.25f),
+                start = from,
+                end = to,
+                strokeWidth = width + 6f,
+                cap = StrokeCap.Round,
+            )
+        }
+        scope.drawLine(
+            color = color,
+            start = from,
+            end = to,
+            strokeWidth = width,
+            cap = StrokeCap.Round,
+        )
+        if (current != null && abs(current) > 1e-6) {
+            // Стрелка направления тока в середине провода.
+            val mid = Offset((from.x + to.x) / 2, (from.y + to.y) / 2)
+            val dx = to.x - from.x
+            val dy = to.y - from.y
+            val len = kotlin.math.sqrt(dx * dx + dy * dy)
+            if (len > 1f) {
+                val ux = dx / len
+                val uy = dy / len
+                val px = -uy
+                val py = ux
+                val tip = mid
+                val back = Offset(mid.x - ux * 8f, mid.y - uy * 8f)
+                scope.drawLine(color, Offset(back.x + px * 4f, back.y + py * 4f), tip, 2.5f, StrokeCap.Round)
+                scope.drawLine(color, Offset(back.x - px * 4f, back.y - py * 4f), tip, 2.5f, StrokeCap.Round)
+            }
+        }
+    }
+
+    fun drawSelection(scope: DrawScope, component: Component) {
+        val c = ComponentShapes.center(component)
+        scope.drawRoundRect(
+            color = SelectionColor,
+            topLeft = Offset(c.x - PIN_DISTANCE - 16f, c.y - 52f),
+            size = Size((PIN_DISTANCE + 16f) * 2, 104f),
+            cornerRadius = CornerRadius(10f, 10f),
+            style = Stroke(width = 2f),
+        )
+    }
+
+    /** Подсветка пина в режиме провода. */
+    fun drawPin(scope: DrawScope, position: Offset, highlighted: Boolean, pending: Boolean) {
+        val color = when {
+            pending -> WireGlow
+            highlighted -> SelectionColor
+            else -> Color(0xFF6E6E6E)
+        }
+        scope.drawCircle(color = color, radius = 6f, center = position)
+        if (highlighted || pending) {
+            scope.drawCircle(color = color.copy(alpha = 0.35f), radius = 13f, center = position)
+        }
+    }
+
+    private fun measure(textMeasurer: TextMeasurer, text: String, style: TextStyle) =
+        textMeasurer.measure(text, style).size
+
+    private fun formatMeasurement(value: Double, unit: String): String {
+        val absValue = abs(value)
+        val scaled: Pair<Double, String> = when {
+            absValue >= 1e3 -> (value / 1e3) to "к"
+            absValue >= 1.0 -> value to ""
+            absValue >= 1e-3 -> (value * 1e3) to "м"
+            absValue >= 1e-6 -> (value * 1e6) to "мк"
+            else -> value to ""
+        }
+        val number = Math.round(scaled.first * 1000.0) / 1000.0
+        return "$number ${scaled.second}$unit".trim()
+    }
+
+    // ------------------------------------------------------------------
+    // Локальные хелперы отрисовки (в координатах центра компонента)
+    // ------------------------------------------------------------------
+
+    private fun DrawScope.drawLead(center: Offset, from: Float, to: Float) {
+        // Линия вдоль оси X от from до to на уровне center.
+        drawLine(
+            color = ComponentStroke,
+            start = Offset(center.x + from, center.y),
+            end = Offset(center.x + to, center.y),
+            strokeWidth = 3f,
+            cap = StrokeCap.Round,
+        )
+    }
+
+    private fun DrawScope.drawLineLocal(
+        center: Offset,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        color: Color,
+        width: Float,
+    ) {
+        drawLine(
+            color = color,
+            start = Offset(center.x + x1, center.y + y1),
+            end = Offset(center.x + x2, center.y + y2),
+            strokeWidth = width,
+            cap = StrokeCap.Round,
+        )
+    }
+
+    private fun DrawScope.drawCircleCentered(center: Offset, radius: Float, color: Color, stroke: Stroke) {
+        drawCircle(color = color, radius = radius, center = center, style = stroke)
+    }
+
+    /** Полукруглый виток катушки вверх от точки (x, y), радиус r. */
+    private fun appendSemicircleUp(path: Path, x: Float, y: Float, r: Float) {
+        val k = 0.5523f * r
+        // Первая четверть: слева вверх.
+        path.cubicTo(x, y - k, x + r - k, y - r, x + r, y - r)
+        // Вторая четверть: сверху вправо.
+        path.cubicTo(x + r + k, y - r, x + 2 * r, y - k, x + 2 * r, y)
+    }
+}
