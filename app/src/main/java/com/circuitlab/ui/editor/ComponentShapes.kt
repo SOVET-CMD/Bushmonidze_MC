@@ -13,7 +13,6 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import com.circuitlab.domain.engine.DiodeModel
 import com.circuitlab.domain.engine.SimulationResult
 import com.circuitlab.domain.model.Component
@@ -255,7 +254,10 @@ object ComponentShapes {
                 scope.drawLead(c, 30f, PIN_DISTANCE)
                 scope.drawCircleCentered(c, 30f, MeterColor, stroke)
                 val symbol = if (component.type == ComponentType.VOLTMETER) "V" else "A"
-                val style = TextStyle(color = MeterColor, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                // Размер в мировых пикселях (11…24 px ≈ dp при масштабе = плотность).
+                val style = with(scope) {
+                    TextStyle(color = MeterColor, fontSize = 24f.toSp(), fontWeight = FontWeight.Bold)
+                }
                 val measured = measure(textMeasurer, symbol, style)
                 scope.drawText(
                     textMeasurer = textMeasurer,
@@ -398,7 +400,11 @@ object ComponentShapes {
         textMeasurer: TextMeasurer,
     ) {
         val c = center(component)
-        val labelStyle = TextStyle(color = Color(0xFFB0B0B0), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        // Подписи в мировых пикселях: при масштабе = плотность экрана
+        // итоговый размер на дисплее ≈ 11 dp независимо от устройства.
+        val labelStyle = with(scope) {
+            TextStyle(color = Color(0xFFB0B0B0), fontSize = 11f.toSp(), fontWeight = FontWeight.Medium)
+        }
         val label = component.label
         val labelSize = measure(textMeasurer, label, labelStyle)
         scope.drawText(
@@ -408,7 +414,7 @@ object ComponentShapes {
             style = labelStyle,
         )
 
-        val valueStyle = TextStyle(color = Color(0xFF8F8F8F), fontSize = 10.sp)
+        val valueStyle = with(scope) { TextStyle(color = Color(0xFF8F8F8F), fontSize = 10f.toSp()) }
         val valueText = when {
             component.type.hasValue -> {
                 val base = formatValue(component.type, component.value)
@@ -448,7 +454,9 @@ object ComponentShapes {
                     else -> ""
                 }
                 if (text.isNotEmpty()) {
-                    val style = TextStyle(color = MeterColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val style = with(scope) {
+                        TextStyle(color = MeterColor, fontSize = 11f.toSp(), fontWeight = FontWeight.Medium)
+                    }
                     val size = measure(textMeasurer, text, style)
                     scope.drawText(
                         textMeasurer = textMeasurer,

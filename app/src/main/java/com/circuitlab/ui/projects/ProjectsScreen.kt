@@ -50,14 +50,16 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Список проектов: открытие, создание, удаление и три примера
- * из спецификации MVP.
+ * Список проектов: открытие, создание, удаление и пять примеров
+ * (три из спецификации MVP и два по лекциям АЭУ).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectsScreen(
     onOpenProject: (String) -> Unit,
     onCreateProject: (String) -> Unit,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { ProjectRepository(context) }
@@ -78,6 +80,19 @@ fun ProjectsScreen(
         topBar = {
             TopAppBar(
                 title = { Text("CircuitLab", fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    IconButton(onClick = onToggleFullscreen) {
+                        Text(
+                            "⛶",
+                            fontSize = 18.sp,
+                            color = if (fullscreen) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
@@ -117,7 +132,7 @@ fun ProjectsScreen(
             item {
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Примеры из спецификации",
+                    "Примеры схем",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                 )

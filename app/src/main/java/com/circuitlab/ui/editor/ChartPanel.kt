@@ -86,10 +86,13 @@ fun ChartPanel(
 private fun ChartCanvas(times: DoubleArray, values: DoubleArray, modifier: Modifier = Modifier) {
     val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
     Canvas(modifier = modifier) {
-        val padLeft = 52f
-        val padRight = 10f
-        val padTop = 10f
-        val padBottom = 24f
+        // Отступы и линии — в пикселях с поправкой на плотность: подписи (sp)
+        // масштабируются сами, поэтому поля должны расти вместе с ними.
+        val d = density
+        val padLeft = 52f * d
+        val padRight = 10f * d
+        val padTop = 10f * d
+        val padBottom = 24f * d
         val chartW = size.width - padLeft - padRight
         val chartH = size.height - padTop - padBottom
         if (chartW <= 0f || chartH <= 0f || times.isEmpty() || values.isEmpty()) return@Canvas
@@ -117,13 +120,13 @@ private fun ChartCanvas(times: DoubleArray, values: DoubleArray, modifier: Modif
             color = Color(0xFF4A4A55),
             start = Offset(padLeft, padTop),
             end = Offset(padLeft, padTop + chartH),
-            strokeWidth = 1.5f,
+            strokeWidth = 1.5f * d,
         )
         drawLine(
             color = Color(0xFF4A4A55),
             start = Offset(padLeft, padTop + chartH),
             end = Offset(padLeft + chartW, padTop + chartH),
-            strokeWidth = 1.5f,
+            strokeWidth = 1.5f * d,
         )
 
         // Нулевая линия (если попадает в диапазон).
@@ -133,7 +136,7 @@ private fun ChartCanvas(times: DoubleArray, values: DoubleArray, modifier: Modif
                 color = Color(0xFF3A3A45),
                 start = Offset(padLeft, zeroY),
                 end = Offset(padLeft + chartW, zeroY),
-                strokeWidth = 1f,
+                strokeWidth = 1f * d,
             )
         }
 
@@ -149,20 +152,20 @@ private fun ChartCanvas(times: DoubleArray, values: DoubleArray, modifier: Modif
         // Последняя точка — обязательно.
         val last = toScreen(times.last(), values.last())
         if (index == 0) path.moveTo(last.x, last.y) else path.lineTo(last.x, last.y)
-        drawPath(path, WireGlow, style = Stroke(width = 2.2f, cap = StrokeCap.Round))
+        drawPath(path, WireGlow, style = Stroke(width = 2.2f * d, cap = StrokeCap.Round))
 
         // Подписи осей.
         val topLabel = textMeasurer.measure(formatAxis(maxV), labelStyle)
-        drawText(topLabel, topLeft = Offset(4f, padTop - 2f))
+        drawText(topLabel, topLeft = Offset(4f * d, padTop - 2f * d))
         val bottomLabel = textMeasurer.measure(formatAxis(minV), labelStyle)
-        drawText(bottomLabel, topLeft = Offset(4f, padTop + chartH - bottomLabel.size.height))
+        drawText(bottomLabel, topLeft = Offset(4f * d, padTop + chartH - bottomLabel.size.height))
         val tLabel = textMeasurer.measure("${formatAxis(tMax)} с", labelStyle)
         drawText(
             tLabel,
-            topLeft = Offset(padLeft + chartW - tLabel.size.width, padTop + chartH + 6f),
+            topLeft = Offset(padLeft + chartW - tLabel.size.width, padTop + chartH + 6f * d),
         )
         val tZero = textMeasurer.measure("0", labelStyle)
-        drawText(tZero, topLeft = Offset(padLeft - 4f, padTop + chartH + 6f))
+        drawText(tZero, topLeft = Offset(padLeft - 4f * d, padTop + chartH + 6f * d))
     }
 }
 

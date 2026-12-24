@@ -6,12 +6,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -48,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -68,6 +77,8 @@ fun EditorScreen(
     projectName: String,
     isNew: Boolean,
     onBack: () -> Unit,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     viewModel: EditorViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -94,7 +105,13 @@ fun EditorScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(state.projectName, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text(
+                            state.projectName,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (state.isRunning) {
                             Text(
                                 "Симуляция: t = ${"%.1f".format(state.simulation?.time ?: 0.0)} с",
@@ -113,6 +130,12 @@ fun EditorScreen(
                     }
                 },
                 actions = {
+                    GlyphIconButton(
+                        "⛶",
+                        if (fullscreen) "Обычный режим" else "Полноэкранный режим",
+                        tint = if (fullscreen) MaterialTheme.colorScheme.secondary else Color.Unspecified,
+                        onClick = onToggleFullscreen,
+                    )
                     GlyphIconButton("↶", "Отменить", enabled = state.canUndo, onClick = viewModel::undo)
                     GlyphIconButton("↷", "Вернуть", enabled = state.canRedo, onClick = viewModel::redo)
                     GlyphIconButton("💾", "Сохранить", onClick = viewModel::saveProject)
@@ -139,6 +162,17 @@ fun EditorScreen(
             )
         },
         bottomBar = {
+            // Нижняя панель (палитра/щуп) не должна уезжать под системную
+            // навигацию и вырез экрана; в полноэкранном режиме инсеты = 0.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                        ),
+                    ),
+            ) {
             val probe = state.probedPin
             val sim = state.simulation
             val probeNode = probe?.let { sim?.pinNodes?.get(it) }
@@ -177,6 +211,7 @@ fun EditorScreen(
                 }
             } else {
                 PaletteBar(state.wireToolActive, state.probeMode, viewModel)
+            }
             }
         },
     ) { padding ->
@@ -237,8 +272,11 @@ fun EditorScreen(
                     onToggleSwitch = viewModel::toggleSwitchSelected,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .heightIn(max = 300.dp)
                         .padding(bottom = 12.dp)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 12.dp)
+                        // Клавиатура не должна перекрывать поля ввода.
+                        .imePadding(),
                 )
             }
         }
@@ -320,7 +358,12 @@ private fun PropertiesPanel(
         shape = MaterialTheme.shapes.medium,
         tonalElevation = 4.dp,
     ) {
-        Column(Modifier.padding(12.dp)) {
+        // Прокрутка: на узких экранах с клавиатурой панель не обрезается.
+        Column(
+            modifier = Modifier
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

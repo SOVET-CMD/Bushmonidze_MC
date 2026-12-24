@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.circuitlab.domain.engine.SimulationResult
 import com.circuitlab.domain.model.Circuit
@@ -54,7 +55,11 @@ fun CircuitCanvas(
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
-    var scale by remember { mutableFloatStateOf(1f) }
+    // Базовый масштаб = плотность экрана: 1 мировая единица (клетка 40 px)
+    // выглядит как 40 dp на любом смартфоне — пины и провода крупные,
+    // подпись (11 px в мировых координатах) — 11 dp на экране.
+    val density = LocalDensity.current.density
+    var scale by remember { mutableFloatStateOf(density) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var initialized by remember { mutableStateOf(false) }
 
@@ -127,7 +132,8 @@ fun CircuitCanvas(
                                 val distance = (pressed[0].position - pressed[1].position).getDistance()
                                 if (lastTwoFingerDistance > 0f && distance > 0f) {
                                     val ratio = distance / lastTwoFingerDistance
-                                    scale = (scale * ratio).coerceIn(0.35f, 4f)
+                                    scale = (scale * ratio)
+                                        .coerceIn(0.35f * density, 4f * density)
                                     moved = true
                                 }
                                 lastTwoFingerDistance = distance
@@ -176,7 +182,9 @@ fun CircuitCanvas(
                 },
         ) {
             if (!initialized && size.width > 0 && size.height > 0) {
-                val worldCenter = Offset(11f * ComponentShapes.CELL, 7f * ComponentShapes.CELL)
+                // Центр обзора: компактные схемы примеров помещаются целиком
+                // даже на узком экране в портретной ориентации.
+                val worldCenter = Offset(7f * ComponentShapes.CELL, 5.5f * ComponentShapes.CELL)
                 offset = Offset(size.width / 2f - worldCenter.x * scale, size.height / 2f - worldCenter.y * scale)
                 initialized = true
             }
