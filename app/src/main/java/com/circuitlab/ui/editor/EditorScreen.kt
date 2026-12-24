@@ -6,12 +6,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -48,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -55,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.circuitlab.domain.model.Component
 import com.circuitlab.domain.model.ComponentType
+import com.circuitlab.ui.theme.MeterColor
 import kotlinx.coroutines.launch
 
 /**
@@ -67,6 +77,8 @@ fun EditorScreen(
     projectName: String,
     isNew: Boolean,
     onBack: () -> Unit,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     viewModel: EditorViewModel = viewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -93,7 +105,13 @@ fun EditorScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(state.projectName, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Text(
+                            state.projectName,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (state.isRunning) {
                             Text(
                                 "Симуляция: t = ${"%.1f".format(state.simulation?.time ?: 0.0)} с",
@@ -112,6 +130,12 @@ fun EditorScreen(
                     }
                 },
                 actions = {
+                    GlyphIconButton(
+                        "⛶",
+                        if (fullscreen) "Обычный режим" else "Полноэкранный режим",
+                        tint = if (fullscreen) MaterialTheme.colorScheme.secondary else Color.Unspecified,
+                        onClick = onToggleFullscreen,
+                    )
                     GlyphIconButton("↶", "Отменить", enabled = state.canUndo, onClick = viewModel::undo)
                     GlyphIconButton("↷", "Вернуть", enabled = state.canRedo, onClick = viewModel::redo)
                     GlyphIconButton("💾", "Сохранить", onClick = viewModel::saveProject)
@@ -137,7 +161,59 @@ fun EditorScreen(
                 ),
             )
         },
-        bottomBar = { PaletteBar(state.wireToolActive, viewModel) },
+        bottomBar = {
+            // Нижняя панель (палитра/щуп) не должна уезжать под системную
+            // навигацию и вырез экрана; в полноэкранном режиме инсеты = 0.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom,
+                        ),
+                    ),
+            ) {
+            val probe = state.probedPin
+            val sim = state.simulation
+            val probeNode = probe?.let { sim?.pinNodes?.get(it) }
+            if (probe != null && sim != null && probeNode != null) {
+                val probeLabel = state.circuit.components.find { it.id == probe.first }?.label ?: "?"
+                val times = sim.times
+                val series = sim.nodeSeries
+                if (times != null && series != null) {
+                    val values = DoubleArray(times.size) { series[it][probeNode] }
+                    ChartPanel(
+                        title = "Щуп: $probeLabel, пин ${probe.second + 1} — U(t)",
+                        times = times,
+                        values = values,
+                        onClose = viewModel::clearProbe,
+                    )
+                } else {
+                    // DC: показываем одно значение.
+                    val dcValue = sim.pinVoltages[probe]
+                    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Щуп: $probeLabel, пин ${probe.second + 1} — " +
+                                    if (dcValue != null) "U = ${"%.3f".format(dcValue)} В (DC)" else "нет данных",
+                                fontSize = 13.sp,
+                                color = MeterColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = viewModel::clearProbe) {
+                                Text("Скрыть", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            } else {
+                PaletteBar(state.wireToolActive, state.probeMode, viewModel)
+            }
+            }
+        },
     ) { padding ->
         Box(
             modifier = Modifier
@@ -148,6 +224,7 @@ fun EditorScreen(
                 circuit = state.circuit,
                 selectedComponentId = state.selectedComponentId,
                 wireToolActive = state.wireToolActive,
+                probeMode = state.probeMode,
                 pendingWirePin = state.pendingWirePin,
                 simulation = state.simulation,
                 callbacks = CanvasCallbacks(
@@ -188,13 +265,18 @@ fun EditorScreen(
                 PropertiesPanel(
                     component = selected,
                     onValueChange = { text -> viewModel.setSelectedValue(text) },
+                    onFrequency = { text -> viewModel.setFrequencySelected(text) },
+                    onPosition = { text -> viewModel.setPositionSelected(text) },
                     onRotate = viewModel::rotateSelected,
                     onDelete = viewModel::deleteSelected,
                     onToggleSwitch = viewModel::toggleSwitchSelected,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .heightIn(max = 300.dp)
                         .padding(bottom = 12.dp)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 12.dp)
+                        // Клавиатура не должна перекрывать поля ввода.
+                        .imePadding(),
                 )
             }
         }
@@ -202,7 +284,7 @@ fun EditorScreen(
 }
 
 @Composable
-private fun PaletteBar(wireToolActive: Boolean, viewModel: EditorViewModel) {
+private fun PaletteBar(wireToolActive: Boolean, probeMode: Boolean, viewModel: EditorViewModel) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column {
             HorizontalDivider(color = Color(0xFF2C2A33))
@@ -219,13 +301,24 @@ private fun PaletteBar(wireToolActive: Boolean, viewModel: EditorViewModel) {
                     onClick = viewModel::toggleWireTool,
                     label = { Text("Провод") },
                 )
+                FilterChip(
+                    selected = probeMode,
+                    onClick = viewModel::toggleProbeMode,
+                    label = { Text("Щуп") },
+                )
                 PaletteEntry("R", "Резистор") { viewModel.addComponent(ComponentType.RESISTOR) }
+                PaletteEntry("RP", "Потенциометр") { viewModel.addComponent(ComponentType.POTENTIOMETER) }
                 PaletteEntry("V", "Источник U") { viewModel.addComponent(ComponentType.DC_VOLTAGE_SOURCE) }
+                PaletteEntry("V∼", "Синусоида") { viewModel.addComponent(ComponentType.SINUSOIDAL_SOURCE) }
                 PaletteEntry("I", "Источник I") { viewModel.addComponent(ComponentType.DC_CURRENT_SOURCE) }
                 PaletteEntry("C", "Конденсатор") { viewModel.addComponent(ComponentType.CAPACITOR) }
                 PaletteEntry("L", "Катушка") { viewModel.addComponent(ComponentType.INDUCTOR) }
                 PaletteEntry("D", "Диод") { viewModel.addComponent(ComponentType.DIODE) }
                 PaletteEntry("LED", "Светодиод") { viewModel.addComponent(ComponentType.LED) }
+                PaletteEntry("VT", "Транзистор NPN") { viewModel.addComponent(ComponentType.TRANSISTOR_NPN) }
+                PaletteEntry("VT", "Транзистор PNP") { viewModel.addComponent(ComponentType.TRANSISTOR_PNP) }
+                PaletteEntry("F", "MOSFET") { viewModel.addComponent(ComponentType.MOSFET_N) }
+                PaletteEntry("DA", "Операционный усилитель") { viewModel.addComponent(ComponentType.OPAMP) }
                 PaletteEntry("S", "Выключатель") { viewModel.addComponent(ComponentType.SWITCH) }
                 PaletteEntry("V", "Вольтметр") { viewModel.addComponent(ComponentType.VOLTMETER) }
                 PaletteEntry("A", "Амперметр") { viewModel.addComponent(ComponentType.AMMETER) }
@@ -252,6 +345,8 @@ private fun PaletteEntry(short: String, description: String, onClick: () -> Unit
 private fun PropertiesPanel(
     component: Component,
     onValueChange: (String) -> Boolean,
+    onFrequency: (String) -> Boolean,
+    onPosition: (String) -> Boolean,
     onRotate: () -> Unit,
     onDelete: () -> Unit,
     onToggleSwitch: () -> Unit,
@@ -263,7 +358,12 @@ private fun PropertiesPanel(
         shape = MaterialTheme.shapes.medium,
         tonalElevation = 4.dp,
     ) {
-        Column(Modifier.padding(12.dp)) {
+        // Прокрутка: на узких экранах с клавиатурой панель не обрезается.
+        Column(
+            modifier = Modifier
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -292,6 +392,7 @@ private fun PropertiesPanel(
             }
             if (component.type.hasValue) {
                 ValueField(
+                    label = valueLabel(component),
                     initialValue = ComponentShapes.formatEditable(component.value),
                     onCommit = onValueChange,
                 )
@@ -308,8 +409,34 @@ private fun PropertiesPanel(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                 )
             }
+            if (component.type == ComponentType.SINUSOIDAL_SOURCE) {
+                ValueField(
+                    label = "Частота, Гц",
+                    initialValue = ComponentShapes.formatEditable(component.frequency),
+                    onCommit = onFrequency,
+                )
+            }
+            if (component.type == ComponentType.POTENTIOMETER) {
+                ValueField(
+                    label = "Ползунок, % (0…100)",
+                    initialValue = ComponentShapes.formatEditable(component.position * 100.0),
+                    onCommit = onPosition,
+                )
+            }
         }
     }
+}
+
+private fun valueLabel(component: Component): String = when (component.type) {
+    ComponentType.RESISTOR, ComponentType.POTENTIOMETER -> "Сопротивление, Ом"
+    ComponentType.CAPACITOR -> "Ёмкость, Ф"
+    ComponentType.INDUCTOR -> "Индуктивность, Гн"
+    ComponentType.DC_VOLTAGE_SOURCE -> "Напряжение, В"
+    ComponentType.SINUSOIDAL_SOURCE -> "Амплитуда, В"
+    ComponentType.DC_CURRENT_SOURCE -> "Ток, А"
+    ComponentType.TRANSISTOR_NPN, ComponentType.TRANSISTOR_PNP -> "Коэффициент β (hFE)"
+    ComponentType.MOSFET_N -> "Порог Vth, В"
+    else -> "Номинал"
 }
 
 /** Кнопка с текстовым глифом вместо векторной иконки. */
@@ -335,7 +462,7 @@ private fun GlyphIconButton(
 }
 
 @Composable
-private fun ValueField(initialValue: String, onCommit: (String) -> Boolean) {
+private fun ValueField(label: String, initialValue: String, onCommit: (String) -> Boolean) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
     var error by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -348,7 +475,7 @@ private fun ValueField(initialValue: String, onCommit: (String) -> Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp),
-        label = { Text("Номинал") },
+        label = { Text(label) },
         isError = error,
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),

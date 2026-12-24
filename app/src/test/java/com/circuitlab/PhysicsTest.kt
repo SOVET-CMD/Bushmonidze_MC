@@ -178,6 +178,136 @@ class PhysicsTest {
         assertEquals(CircuitError.EmptyCircuit, (outcome as SimulationOutcome.Failure).error)
     }
 
+    // ------------------------------------------------------------------
+    // 9. Операционный усилитель: инвертирующий усилитель K = −10
+    // ------------------------------------------------------------------
+
+    @Test
+    fun invertingOpAmpGainIsMinusTen() {
+        val outcome = SimulationEngine.run(Examples.invertingOpAmp())
+        val result = requireSuccess(outcome)
+        val times = result.times ?: assertFail("Ожидался транзиентный анализ (AC-источник)")
+        val series = result.nodeSeries ?: assertFail("Ожидался временной ряд")
+        val outNode = result.pinNodes[4 to 2] ?: assertFail("Нет узла выхода DA1")
+        // t = 0.25 мс — первая вершина синуса (1 кГц): Vin = 1 В → Vout = −10 В.
+        val index = times.indexOfFirst { kotlin.math.abs(it - 0.00025) < 1e-9 }
+        assertTrue("Нет сэмпла t = 0.25 мс (times.size=${times.size})", index >= 0)
+        val vOut = series[index][outNode]
+        assertClose("Выход ОУ при sin-вершине", expected = -10.0, actual = vOut, tolerance = 0.1)
+        assertTrue("Должно быть больше 1000 сэмплов", times.size >= 1000)
+    }
+
+    // ------------------------------------------------------------------
+    // 10. Биполярный транзистор: ключ в насыщении, VCE ≈ 0.2 В
+    // ------------------------------------------------------------------
+
+    @Test
+    fun bjtSwitchIsSaturated() {
+        val result = requireSuccess(SimulationEngine.runDc(Examples.bjtSwitch()))
+        val vCollector = result.pinVoltages[4 to 1]!!  // коллектор VT1
+        val vEmitter = result.pinVoltages[4 to 2]!!    // эмиттер VT1
+        val vce = vCollector - vEmitter
+        assertClose("VCE в насыщении", expected = 0.2, actual = vce, tolerance = 0.05)
+        // Ток коллектора: (5 − 0.2) В / 1 кОм ≈ 4.8 мА.
+        val iCollector = (5.0 - vCollector) / 1000.0
+        assertClose("Ток коллектора, А", expected = 0.0048, actual = iCollector, tolerance = 0.0005)
+    }
+
+    // ------------------------------------------------------------------
+    // 11. MOSFET: рабочая точка в насыщении, VDS ≈ 4 В
+    // ------------------------------------------------------------------
+
+    @Test
+    fun mosfetOperatingPointInSaturation() {
+        val circuit = Circuit(
+            components = listOf(
+                Component(id = 1, type = ComponentType.DC_VOLTAGE_SOURCE, x = 3, y = 3, label = "V1", value = 3.0),
+                Component(id = 2, type = ComponentType.DC_VOLTAGE_SOURCE, x = 3, y = 9, label = "V2", value = 5.0),
+                Component(id = 3, type = ComponentType.RESISTOR, x = 8, y = 9, label = "R1", value = 100.0),
+                Component(id = 4, type = ComponentType.MOSFET_N, x = 12, y = 6, label = "F1", value = 2.0),
+                Component(id = 5, type = ComponentType.GROUND, x = 16, y = 11, label = "GND1"),
+            ),
+            wires = listOf(
+                // V1 управляет затвором: VGS = 3 В > Vth = 2 В.
+                Wire(id = 1, fromComponent = 1, fromPin = 1, toComponent = 4, toPin = 0),
+                // V2 через R1 на сток.
+                Wire(id = 2, fromComponent = 2, fromPin = 1, toComponent = 3, toPin = 0),
+                Wire(id = 3, fromComponent = 3, fromPin = 1, toComponent = 4, toPin = 1),
+                // Исток и оба «минуса» — на землю.
+                Wire(id = 4, fromComponent = 4, fromPin = 2, toComponent = 5, toPin = 0),
+                Wire(id = 5, fromComponent = 5, fromPin = 0, toComponent = 1, toPin = 0),
+                Wire(id = 6, fromComponent = 5, fromPin = 0, toComponent = 2, toPin = 0),
+            ),
+        )
+        val result = requireSuccess(SimulationEngine.runDc(circuit))
+        val vDrain = result.pinVoltages[4 to 1]!!
+        // I = K/2·(VGS − Vth)² = 0.02/2·1 = 10 мА; падение на R1 = 1 В → VDS = 4 В.
+        assertClose("VDS в насыщении", expected = 4.0, actual = vDrain, tolerance = 0.05)
+    }
+
+    // ------------------------------------------------------------------
+    // 12. Синусоидальный источник: временной ряд для графика
+    // ------------------------------------------------------------------
+
+    @Test
+    fun sineSourceProducesTimeSeries() {
+        val circuit = Circuit(
+            components = listOf(
+                Component(
+                    id = 1, type = ComponentType.SINUSOIDAL_SOURCE,
+                    x = 4, y = 6, label = "V1", value = 1.0, frequency = 1000.0,
+                ),
+                Component(id = 2, type = ComponentType.RESISTOR, x = 9, y = 6, label = "R1", value = 1_000.0),
+                Component(id = 3, type = ComponentType.GROUND, x = 13, y = 9, label = "GND1"),
+            ),
+            wires = listOf(
+                Wire(id = 1, fromComponent = 1, fromPin = 1, toComponent = 2, toPin = 0),
+                Wire(id = 2, fromComponent = 2, fromPin = 1, toComponent = 3, toPin = 0),
+                Wire(id = 3, fromComponent = 3, fromPin = 0, toComponent = 1, toPin = 0),
+            ),
+        )
+        val result = requireSuccess(SimulationEngine.run(circuit))
+        val times = result.times ?: assertFail("Ожидался временной ряд")
+        val series = result.nodeSeries ?: assertFail("Ожидался временной ряд")
+        val node = result.pinNodes[1 to 1] ?: assertFail("Нет узла выхода V1")
+        val peak = times.indices.maxOf { kotlin.math.abs(series[it][node]) }
+        assertClose("Пик синуса, В", expected = 1.0, actual = peak, tolerance = 0.02)
+        // 20 периодов при 1 кГц с шагом 1/100 периода.
+        assertTrue("Сэмплов должно быть ~2000, получено ${times.size}", times.size in 1900..2100)
+    }
+
+    // ------------------------------------------------------------------
+    // 13. Потенциометр: делитель с ползунком 25 % → 7.5 В
+    // ------------------------------------------------------------------
+
+    @Test
+    fun potentiometerDividerGivesSevenPointFiveVolts() {
+        val circuit = Circuit(
+            components = listOf(
+                Component(id = 1, type = ComponentType.DC_VOLTAGE_SOURCE, x = 4, y = 6, label = "V1", value = 10.0),
+                Component(
+                    id = 2, type = ComponentType.POTENTIOMETER,
+                    x = 9, y = 6, label = "RP1", value = 10_000.0, position = 0.25,
+                ),
+                Component(id = 3, type = ComponentType.GROUND, x = 14, y = 9, label = "GND1"),
+            ),
+            wires = listOf(
+                Wire(id = 1, fromComponent = 1, fromPin = 1, toComponent = 2, toPin = 0),
+                Wire(id = 2, fromComponent = 2, fromPin = 1, toComponent = 3, toPin = 0),
+                Wire(id = 3, fromComponent = 3, fromPin = 0, toComponent = 1, toPin = 0),
+            ),
+        )
+        val result = requireSuccess(SimulationEngine.runDc(circuit))
+        val wiper = result.pinVoltages[2 to 2]!!  // ползунок
+        // A—W = 2.5 кОм, W—B = 7.5 кОм → Vw = 10 · 7.5/10 = 7.5 В.
+        assertClose("Напряжение на ползунке", expected = 7.5, actual = wiper, tolerance = 0.01)
+    }
+
+    private fun assertFail(message: String): Nothing {
+        org.junit.Assert.fail(message)
+        throw IllegalStateException(message)
+    }
+
     private fun assertClose(label: String, expected: Double, actual: Double, tolerance: Double) {
         val diff = kotlin.math.abs(expected - actual)
         assertTrue(

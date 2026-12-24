@@ -29,6 +29,10 @@ data class EditorState(
     val wireToolActive: Boolean = false,
     /** Пин, выбранный как первая точка провода: (id компонента, индекс пина). */
     val pendingWirePin: Pair<Int, Int>? = null,
+    /** Режим щупа (осциллограф): показывает график напряжения на пине. */
+    val probeMode: Boolean = false,
+    /** Пин, на котором висит щуп. */
+    val probedPin: Pair<Int, Int>? = null,
     val simulation: SimulationResult? = null,
     val simulationError: String? = null,
     val isRunning: Boolean = false,
@@ -236,6 +240,66 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
+    /**
+     * Частота синусоидального источника, Гц (> 0).
+     * Возвращает true, если значение применилось.
+     */
+    fun setFrequencySelected(raw: String): Boolean {
+        val id = _state.value.selectedComponentId ?: return false
+        val component = _state.value.circuit.components.find { it.id == id } ?: return false
+        if (component.type != ComponentType.SINUSOIDAL_SOURCE) return false
+        val parsed = raw.replace(',', '.').replace("к", "e3").toDoubleOrNull()
+        if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
+            _state.update { it.copy(statusMessage = "Частота ${component.label} должна быть больше нуля") }
+            return false
+        }
+        pushHistory()
+        _state.update { s ->
+            s.copy(
+                circuit = s.circuit.copy(
+                    components = s.circuit.components.map {
+                        if (it.id == id) it.copy(frequency = parsed) else it
+                    },
+                ),
+                simulation = null,
+                isRunning = false,
+                statusMessage = null,
+            )
+        }
+        refreshHistoryFlags()
+        return true
+    }
+
+    /**
+     * Положение ползунка потенциометра, % от 0 до 100.
+     * Возвращает true, если значение применилось.
+     */
+    fun setPositionSelected(raw: String): Boolean {
+        val id = _state.value.selectedComponentId ?: return false
+        val component = _state.value.circuit.components.find { it.id == id } ?: return false
+        if (component.type != ComponentType.POTENTIOMETER) return false
+        val percent = raw.replace(',', '.').toDoubleOrNull()
+        if (percent == null || !percent.isFinite() || percent < 0.0 || percent > 100.0) {
+            _state.update { it.copy(statusMessage = "Положение ${component.label}: от 0 до 100 %") }
+            return false
+        }
+        pushHistory()
+        _state.update { s ->
+            s.copy(
+                circuit = s.circuit.copy(
+                    components = s.circuit.components.map {
+                        if (it.id == id) it.copy(position = percent / 100.0) else it
+                    },
+                ),
+                simulation = null,
+                isRunning = false,
+                statusMessage = null,
+            )
+        }
+        refreshHistoryFlags()
+        return true
+    }
+
     fun toggleSwitchSelected() {
         val id = _state.value.selectedComponentId ?: return
         pushHistory()
@@ -290,16 +354,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 wireToolActive = !it.wireToolActive,
                 pendingWirePin = null,
+                probeMode = false,
                 statusMessage = null,
             )
         }
     }
 
+    fun toggleProbeMode() {
+        _state.update {
+            it.copy(
+                probeMode = !it.probeMode,
+                wireToolActive = false,
+                pendingWirePin = null,
+                statusMessage = if (!it.probeMode) "Щуп: коснитесь пина" else null,
+            )
+        }
+    }
+
+    fun clearProbe() {
+        _state.update { it.copy(probedPin = null, probeMode = false, statusMessage = null) }
+    }
+
     /**
-     * Клик по пину в режиме провода: первый пин запоминается, второй —
-     * создаёт соединение. Возвращает текст статуса.
+     * Клик по пину: в режиме щупа — подключает щуп к пину; в режиме
+     * провода — первый пин запоминается, второй создаёт соединение.
      */
     fun onPinTapped(componentId: Int, pinIndex: Int): String {
+        if (_state.value.probeMode) {
+            _state.update { it.copy(probedPin = componentId to pinIndex, statusMessage = null) }
+            val label = _state.value.circuit.components.find { it.id == componentId }?.label ?: "?"
+            return "Щуп: $label, пин ${pinIndex + 1}"
+        }
         val s = _state.value
         val pending = s.pendingWirePin
         if (pending == null) {
@@ -402,9 +487,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun defaultValue(type: ComponentType): Double = when (type) {
         ComponentType.DC_VOLTAGE_SOURCE -> 5.0
         ComponentType.DC_CURRENT_SOURCE -> 0.001
+        ComponentType.SINUSOIDAL_SOURCE -> 1.0
         ComponentType.RESISTOR -> 1_000.0
+        ComponentType.POTENTIOMETER -> 10_000.0
         ComponentType.CAPACITOR -> 100e-6
         ComponentType.INDUCTOR -> 0.01
+        ComponentType.TRANSISTOR_NPN, ComponentType.TRANSISTOR_PNP -> 100.0
+        ComponentType.MOSFET_N -> 2.0
         else -> 0.0
     }
 

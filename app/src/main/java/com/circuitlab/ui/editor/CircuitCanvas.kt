@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.circuitlab.domain.engine.SimulationResult
 import com.circuitlab.domain.model.Circuit
@@ -47,19 +48,25 @@ fun CircuitCanvas(
     circuit: Circuit,
     selectedComponentId: Int?,
     wireToolActive: Boolean,
+    probeMode: Boolean,
     pendingWirePin: Pair<Int, Int>?,
     simulation: SimulationResult?,
     callbacks: CanvasCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
-    var scale by remember { mutableFloatStateOf(1f) }
+    // Базовый масштаб = плотность экрана: 1 мировая единица (клетка 40 px)
+    // выглядит как 40 dp на любом смартфоне — пины и провода крупные,
+    // подпись (11 px в мировых координатах) — 11 dp на экране.
+    val density = LocalDensity.current.density
+    var scale by remember { mutableFloatStateOf(density) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var initialized by remember { mutableStateOf(false) }
 
     // Свежие значения внутри долгоживущего pointerInput-жеста.
     val currentCircuit by rememberUpdatedState(circuit)
     val currentWireTool by rememberUpdatedState(wireToolActive)
+    val currentProbe by rememberUpdatedState(probeMode)
     val currentCallbacks by rememberUpdatedState(callbacks)
     val currentSelected by rememberUpdatedState(selectedComponentId)
     val currentPending by rememberUpdatedState(pendingWirePin)
@@ -74,8 +81,8 @@ fun CircuitCanvas(
 
                     fun componentAt(world: Offset): Component? {
                         val halfW = ComponentShapes.PIN_DISTANCE + 24f
-                        val halfH = 54f
                         return currentCircuit.components.asReversed().firstOrNull { c ->
+                            val halfH = if (c.type.pinCount >= 3) 76f else 54f
                             val center = ComponentShapes.center(c)
                             abs(world.x - center.x) <= halfW && abs(world.y - center.y) <= halfH
                         }
@@ -85,8 +92,7 @@ fun CircuitCanvas(
                         var best: Pair<Int, Int>? = null
                         var bestDistance = ComponentShapes.PIN_HIT_RADIUS
                         for (c in currentCircuit.components) {
-                            val pinCount = if (c.type == ComponentType.GROUND) 1 else 2
-                            for (p in 0 until pinCount) {
+                            for (p in 0 until c.type.pinCount) {
                                 val pin = ComponentShapes.pinPosition(c, p)
                                 val distance = (pin - world).getDistance()
                                 if (distance <= bestDistance) {
@@ -105,7 +111,7 @@ fun CircuitCanvas(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startWorld = screenToWorld(down.position)
 
-                        val hitPin = if (currentWireTool) pinAt(startWorld) else null
+                        val hitPin = if (currentWireTool || currentProbe) pinAt(startWorld) else null
                         val hitComponent = if (hitPin == null) componentAt(startWorld) else null
                         var movedComponent = false
 
@@ -126,7 +132,8 @@ fun CircuitCanvas(
                                 val distance = (pressed[0].position - pressed[1].position).getDistance()
                                 if (lastTwoFingerDistance > 0f && distance > 0f) {
                                     val ratio = distance / lastTwoFingerDistance
-                                    scale = (scale * ratio).coerceIn(0.35f, 4f)
+                                    scale = (scale * ratio)
+                                        .coerceIn(0.35f * density, 4f * density)
                                     moved = true
                                 }
                                 lastTwoFingerDistance = distance
@@ -164,7 +171,7 @@ fun CircuitCanvas(
                             when {
                                 hitPin != null ->
                                     currentCallbacks.onPinTap(hitPin.first, hitPin.second)
-                                currentWireTool -> Unit
+                                currentWireTool || currentProbe -> Unit
                                 hitComponent != null ->
                                     currentCallbacks.onComponentTap(hitComponent.id)
                                 else -> currentCallbacks.onCanvasTap()
@@ -175,7 +182,9 @@ fun CircuitCanvas(
                 },
         ) {
             if (!initialized && size.width > 0 && size.height > 0) {
-                val worldCenter = Offset(11f * ComponentShapes.CELL, 7f * ComponentShapes.CELL)
+                // Центр обзора: компактные схемы примеров помещаются целиком
+                // даже на узком экране в портретной ориентации.
+                val worldCenter = Offset(7f * ComponentShapes.CELL, 5.5f * ComponentShapes.CELL)
                 offset = Offset(size.width / 2f - worldCenter.x * scale, size.height / 2f - worldCenter.y * scale)
                 initialized = true
             }
@@ -205,14 +214,13 @@ fun CircuitCanvas(
 
                 // Пины.
                 for (component in currentCircuit.components) {
-                    val pinCount = if (component.type == ComponentType.GROUND) 1 else 2
-                    for (p in 0 until pinCount) {
+                    for (p in 0 until component.type.pinCount) {
                         val position = ComponentShapes.pinPosition(component, p)
                         val isPending = currentPending == (component.id to p)
                         ComponentShapes.drawPin(
                             this,
                             position,
-                            highlighted = currentWireTool,
+                            highlighted = currentWireTool || currentProbe,
                             pending = isPending,
                         )
                     }
